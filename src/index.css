@@ -1,0 +1,145 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-display: 'Barlow Condensed', ui-sans-serif, system-ui, sans-serif;
+    --font-sans: 'Plus Jakarta Sans', ui-sans-serif, system-ui, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  }
+
+  html,
+  body,
+  #root {
+    min-height: 100%;
+    font-family: var(--font-sans);
+    background-color: #05070e;
+    color: #eef2f7;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  button,
+  a {
+    touch-action: manipulation;
+  }
+}
+
+.starfield-bg {
+  background-color: #05070e;
+  background-image:
+    radial-gradient(ellipse 80% 50% at 15% 0%, rgba(239, 68, 68, 0.08), transparent 60%),
+    radial-gradient(ellipse 75% 45% at 88% 8%, rgba(14, 165, 233, 0.1), transparent 62%),
+    radial-gradient(1.5px 1.5px at 24px 36px, rgba(255, 255, 255, 0.55), transparent),
+    radial-gradient(1px 1px at 96px 112px, rgba(203, 213, 225, 0.45), transparent),
+    radial-gradient(1.5px 1.5px at 172px 64px, rgba(255, 255, 255, 0.35), transparent),
+    radial-gradient(1px 1px at 240px 168px, rgba(186, 230, 253, 0.5), transparent),
+    radial-gradient(1px 1px at 54px 190px, rgba(255, 255, 255, 0.3), transparent),
+    radial-gradient(1.5px 1.5px at 310px 48px, rgba(255, 255, 255, 0.4), transparent);
+  background-size:
+    100% 100%,
+    100% 100%,
+    320px 240px,
+    280px 210px,
+    360px 260px,
+    300px 220px,
+    260px 200px,
+    380px 280px;
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-tabular {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.pb-safe {
+  padding-bottom: max(1rem, env(safe-area-inset-bottom));
+}
+
+.pt-safe {
+  padding-top: max(0.75rem, env(safe-area-inset-top));
+}
+
+@keyframes hitFlash {
+  0% {
+    opacity: 0.92;
+    transform: scale(1.03);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1);
+  }
+}
+
+@keyframes screenShake {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  15% { transform: translate3d(-8px, 4px, 0); }
+  30% { transform: translate3d(7px, -6px, 0); }
+  45% { transform: translate3d(-5px, -3px, 0); }
+  60% { transform: translate3d(5px, 5px, 0); }
+  75% { transform: translate3d(-2px, 2px, 0); }
+}
+
+@keyframes recoilKick {
+  0% { transform: scale(1.22); }
+  100% { transform: scale(1); }
+}
+
+@keyframes hitmarkerPop {
+  0% {
+    opacity: 1;
+    transform: scale(1.28);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.9);
+  }
+}
+
+@keyframes muzzleFlash {
+  0% { opacity: 0.85; }
+  100% { opacity: 0; }
+}
+
+@keyframes beaconPulse {
+  0%, 100% { opacity: 0.92; transform: scale(1); }
+  50% { opacity: 1; transform: scale(1.03); }
+}
+
+.animate-hit-flash {
+  animation: hitFlash 380ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-screen-shake {
+  animation: screenShake 280ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.animate-recoil {
+  animation: recoilKick 160ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.animate-hitmarker {
+  animation: hitmarkerPop 240ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-muzzle {
+  animation: muzzleFlash 90ms ease-out forwards;
+}
+
+.animate-beacon-pulse {
+  animation: beaconPulse 1.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-hit-flash,
+  .animate-screen-shake,
+  .animate-recoil,
+  .animate-hitmarker,
+  .animate-muzzle,
+  .animate-beacon-pulse {
+    animation: none !important;
+  }
+}

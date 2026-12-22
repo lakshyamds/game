@@ -1,0 +1,6 @@
+{
+  "name": "Crossfire 4v4 Camera Tag",
+  "description": "Real-time 4v4 mobile camera laser-tag shooter where aiming and firing at opposing phones deals live damage with haptics, sound, and team scoreboards.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

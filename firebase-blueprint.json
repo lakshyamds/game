@@ -1,0 +1,335 @@
+{
+  "entities": {
+    "Room": {
+      "title": "Game Room",
+      "description": "Shared 4v4 Lightair Space Tag match room containing host metadata, match settings, phase, and team scores.",
+      "type": "object",
+      "properties": {
+        "roomCode": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 6,
+          "pattern": "^[A-Z0-9]+$",
+          "description": "Uppercase 4-character alphanumeric room invite code."
+        },
+        "hostUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Firebase Auth UID of the current room host."
+        },
+        "phase": {
+          "type": "string",
+          "enum": ["lobby", "countdown", "active", "ended"],
+          "description": "Lifecycle phase of the match."
+        },
+        "redScore": {
+          "type": "integer",
+          "description": "Total eliminations scored by Red Team (Solar Squad)."
+        },
+        "blueScore": {
+          "type": "integer",
+          "description": "Total eliminations scored by Blue Team (Nova Squad)."
+        },
+        "durationMin": {
+          "type": "integer",
+          "enum": [1, 2, 3, 5, 10],
+          "description": "Configured match duration in minutes."
+        },
+        "maxAmmo": {
+          "type": "integer",
+          "enum": [10, 20, 30, 50, 100],
+          "description": "Configured magazine capacity."
+        },
+        "reloadSec": {
+          "type": "integer",
+          "enum": [1, 2, 3, 4, 5],
+          "description": "Configured reload duration in seconds."
+        },
+        "startingHp": {
+          "type": "integer",
+          "description": "Starting HP per player (400)."
+        },
+        "respawnSec": {
+          "type": "integer",
+          "description": "Respawn delay in seconds (5)."
+        },
+        "winner": {
+          "type": "string",
+          "enum": ["none", "red", "blue", "draw"],
+          "description": "Match winner once phase reaches ended."
+        },
+        "countdownEndsAtMs": {
+          "type": "integer",
+          "description": "Epoch millisecond timestamp when countdown completes."
+        },
+        "matchEndsAtMs": {
+          "type": "integer",
+          "description": "Epoch millisecond timestamp when active match ends."
+        },
+        "playerCount": {
+          "type": "integer",
+          "description": "Current number of players in the room (max 8)."
+        },
+        "memberUids": {
+          "type": "array",
+          "description": "Bounded list of up to 8 Firebase Auth UIDs belonging to this room."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the room was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest room state update."
+        }
+      },
+      "required": [
+        "roomCode",
+        "hostUid",
+        "phase",
+        "redScore",
+        "blueScore",
+        "durationMin",
+        "maxAmmo",
+        "reloadSec",
+        "startingHp",
+        "respawnSec",
+        "winner",
+        "countdownEndsAtMs",
+        "matchEndsAtMs",
+        "playerCount",
+        "memberUids",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RoomPlayer": {
+      "title": "Room Player",
+      "description": "Public match state for a single player (Player 1–8) inside a Lightair Space Tag room.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Firebase Auth UID owning this player record."
+        },
+        "roomCode": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 6,
+          "pattern": "^[A-Z0-9]+$",
+          "description": "Parent room code."
+        },
+        "playerNumber": {
+          "type": "integer",
+          "enum": [1, 2, 3, 4, 5, 6, 7, 8],
+          "description": "Unique player identification number (1–8)."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 18,
+          "description": "Public callsign chosen by the player."
+        },
+        "team": {
+          "type": "string",
+          "enum": ["red", "blue"],
+          "description": "Assigned team."
+        },
+        "slotIndex": {
+          "type": "integer",
+          "enum": [0, 1, 2, 3],
+          "description": "Slot within team (0–3) mapped to unique blinking beacon pattern."
+        },
+        "ready": {
+          "type": "boolean",
+          "description": "Whether player is marked ready in lobby."
+        },
+        "hp": {
+          "type": "integer",
+          "description": "Current health points (0–400)."
+        },
+        "maxHp": {
+          "type": "integer",
+          "description": "Maximum health points (400)."
+        },
+        "ammo": {
+          "type": "integer",
+          "description": "Current remaining ammunition."
+        },
+        "alive": {
+          "type": "boolean",
+          "description": "Whether player is currently alive."
+        },
+        "respawnAtMs": {
+          "type": "integer",
+          "description": "Epoch ms when player respawns after elimination."
+        },
+        "shieldUntilMs": {
+          "type": "integer",
+          "description": "Epoch ms until active 10-second shield expires."
+        },
+        "powerCharges": {
+          "type": "integer",
+          "description": "Unlocked power-up charges (earned every 5 kills)."
+        },
+        "kills": {
+          "type": "integer",
+          "description": "Total eliminations this match."
+        },
+        "deaths": {
+          "type": "integer",
+          "description": "Total eliminations suffered this match."
+        },
+        "damageDealt": {
+          "type": "integer",
+          "description": "Total damage dealt this match."
+        },
+        "shotsFired": {
+          "type": "integer",
+          "description": "Total shots fired this match."
+        },
+        "shotsHit": {
+          "type": "integer",
+          "description": "Total shots that hit an opponent."
+        },
+        "beaconActive": {
+          "type": "boolean",
+          "description": "Whether player currently displays the blinking team beacon screen."
+        },
+        "lastHitAtMs": {
+          "type": "integer",
+          "description": "Epoch ms of most recent incoming hit."
+        },
+        "lastHitDamage": {
+          "type": "integer",
+          "description": "Damage amount of most recent hit."
+        },
+        "lastHitBy": {
+          "type": "string",
+          "maxLength": 18,
+          "description": "Callsign of the player who dealt the latest hit."
+        },
+        "joinedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when player joined the room."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest player update."
+        }
+      },
+      "required": [
+        "uid",
+        "roomCode",
+        "playerNumber",
+        "name",
+        "team",
+        "slotIndex",
+        "ready",
+        "hp",
+        "maxHp",
+        "ammo",
+        "alive",
+        "respawnAtMs",
+        "shieldUntilMs",
+        "powerCharges",
+        "kills",
+        "deaths",
+        "damageDealt",
+        "shotsFired",
+        "shotsHit",
+        "beaconActive",
+        "lastHitAtMs",
+        "lastHitDamage",
+        "lastHitBy",
+        "joinedAt",
+        "updatedAt"
+      ]
+    },
+    "CombatEvent": {
+      "title": "Combat Event",
+      "description": "Immutable live hit, elimination, or power-up event displayed in the match kill feed.",
+      "type": "object",
+      "properties": {
+        "eventType": {
+          "type": "string",
+          "enum": ["hit", "ko", "power_heal", "power_shield"],
+          "description": "Type of combat event."
+        },
+        "actorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "UID of the player who triggered the event."
+        },
+        "actorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 18,
+          "description": "Display callsign of the actor."
+        },
+        "actorTeam": {
+          "type": "string",
+          "enum": ["red", "blue"],
+          "description": "Team of the actor."
+        },
+        "targetUid": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Optional UID of the victim player."
+        },
+        "targetName": {
+          "type": "string",
+          "maxLength": 18,
+          "description": "Optional display name of the victim player."
+        },
+        "targetTeam": {
+          "type": "string",
+          "enum": ["red", "blue"],
+          "description": "Team of the target player."
+        },
+        "damage": {
+          "type": "integer",
+          "description": "Damage dealt or healing restored."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the event."
+        }
+      },
+      "required": [
+        "eventType",
+        "actorUid",
+        "actorName",
+        "actorTeam",
+        "targetUid",
+        "targetName",
+        "targetTeam",
+        "damage",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/rooms/{roomId}": {
+      "schema": { "$ref": "#/entities/Room" },
+      "description": "Top-level room document keyed by 4-character room code."
+    },
+    "/rooms/{roomId}/players/{playerId}": {
+      "schema": { "$ref": "#/entities/RoomPlayer" },
+      "description": "Subcollection storing up to 8 players (keyed by Firebase Auth UID)."
+    },
+    "/rooms/{roomId}/events/{eventId}": {
+      "schema": { "$ref": "#/entities/CombatEvent" },
+      "description": "Immutable live match feed events for hits, eliminations, and power-ups."
+    }
+  }
+}
