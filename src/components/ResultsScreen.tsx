@@ -95,14 +95,14 @@ export function ResultsScreen({ room, players, myUid, onBackToLobby, onLeave }: 
   };
 
   return (
-    <div className="min-h-[100dvh] starfield-bg text-[#eef2f7] px-5 sm:px-8 py-8 flex flex-col justify-center">
-      <div className="max-w-5xl w-full mx-auto space-y-8">
-        <div className="text-center space-y-2">
+    <div className="h-[100dvh] lg:h-auto lg:min-h-[100dvh] starfield-bg text-[#eef2f7] px-4 sm:px-8 py-4 sm:py-8 pl-safe pr-safe flex flex-col justify-center overflow-y-auto">
+      <div className="max-w-5xl w-full mx-auto space-y-4 sm:space-y-8">
+        <div className="text-center space-y-1 sm:space-y-2">
           <p className="text-xs text-slate-400 font-mono-tabular">
             Room {room.roomCode} · Final Score {room.redScore} – {room.blueScore}
           </p>
           <h1
-            className={`font-display text-5xl sm:text-6xl font-bold tracking-wide ${
+            className={`font-display text-3xl sm:text-6xl font-bold tracking-wide ${
               room.winner === 'red'
                 ? 'text-red-400'
                 : room.winner === 'blue'
@@ -114,7 +114,7 @@ export function ResultsScreen({ room, players, myUid, onBackToLobby, onLeave }: 
           </h1>
         </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <div className="grid grid-cols-1 landscape:grid-cols-2 lg:grid-cols-2 gap-3 sm:gap-6">
           {renderBoard('red')}
           {renderBoard('blue')}
         </div>

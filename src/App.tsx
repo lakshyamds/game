@@ -1,7 +1,7 @@
 import { Component, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Maximize2, RotateCw } from 'lucide-react';
 import { LobbyScreen } from './components/LobbyScreen';
 import { CameraShooterHUD } from './components/CameraShooterHUD';
-import { BeaconOverlay } from './components/BeaconOverlay';
 import { ResultsScreen } from './components/ResultsScreen';
 import { soundEngine } from './lib/audio';
 import {
@@ -9,18 +9,6 @@ import {
   type IncomingHitNotice,
   type ShotFeedback,
 } from './lib/useRealtimeRoom';
-import {
-  KILLS_PER_POWER,
-  POWER_HEAL_AMOUNT,
-  POWER_SHIELD_MS,
-  RESPAWN_SECONDS,
-  STARTING_HP,
-  type MatchSettings,
-  type PowerUpType,
-  type RoomPlayer,
-  type TeamId,
-  type ViewMode,
-} from './types/game';
 
 interface ErrorBoundaryState {
   hasError: boolean;
@@ -58,45 +46,58 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryS
   }
 }
 
+function lockLandscapeOrientation() {
+  const ori = screen.orientation as
+    | (ScreenOrientation & { lock?: (o: string) => Promise<void> })
+    | undefined;
+  if (typeof ori?.lock === 'function') {
+    void ori.lock('landscape').catch(() => {
+      // Fallback for stricter orientation enums
+      void ori.lock?.('landscape-primary')?.catch(() => {});
+    });
+  }
+}
+
+async function enterFullscreenLandscape(): Promise<void> {
+  const el = document.documentElement as HTMLElement & {
+    webkitRequestFullscreen?: () => Promise<void> | void;
+  };
+  try {
+    if (!document.fullscreenElement) {
+      if (typeof el.requestFullscreen === 'function') {
+        try {
+          await el.requestFullscreen({ navigationUI: 'hide' } as FullscreenOptions);
+        } catch {
+          await el.requestFullscreen();
+        }
+      } else if (typeof el.webkitRequestFullscreen === 'function') {
+        await Promise.resolve(el.webkitRequestFullscreen());
+      }
+    }
+  } catch {
+    // Browser may require a direct user gesture for fullscreen
+  }
+  lockLandscapeOrientation();
+}
+
+function isPortraitPhoneViewport(): boolean {
+  if (typeof window === 'undefined') return false;
+  const w = window.innerWidth;
+  const h = window.innerHeight;
+  const isTouch =
+    window.matchMedia?.('(pointer: coarse)').matches || 'ontouchstart' in window;
+  return h > w && (isTouch || w <= 768);
+}
+
 function LightairApp() {
   const [muted, setMuted] = useState(false);
-  const [viewMode, setViewMode] = useState<ViewMode>('camera');
-  const [practiceActive, setPracticeActive] = useState(false);
-  const [practiceSettings, setPracticeSettings] = useState<MatchSettings>({
-    durationMin: 3,
-    maxAmmo: 20,
-    reloadSec: 2,
-  });
-  const [practiceState, setPracticeState] = useState<RoomPlayer>({
-    uid: 'local-practice',
-    roomCode: 'SOLO',
-    playerNumber: 1,
-    name: 'Player 1',
-    team: 'red',
-    slotIndex: 0,
-    ready: true,
-    hp: STARTING_HP,
-    maxHp: STARTING_HP,
-    ammo: 20,
-    alive: true,
-    respawnAtMs: 0,
-    shieldUntilMs: 0,
-    powerCharges: 1,
-    kills: 0,
-    deaths: 0,
-    damageDealt: 0,
-    shotsFired: 0,
-    shotsHit: 0,
-    beaconActive: false,
-    lastHitAtMs: 0,
-    lastHitDamage: 0,
-    lastHitBy: '',
-  });
+  const [isPortraitMobile, setIsPortraitMobile] = useState<boolean>(() =>
+    isPortraitPhoneViewport()
+  );
+  const [portraitGateDismissed, setPortraitGateDismissed] = useState(false);
 
   const [lastIncomingHit, setLastIncomingHit] = useState<IncomingHitNotice | null>(null);
   const [lastShotFeedback, setLastShotFeedback] = useState<ShotFeedback | null>(null);
-  const [beaconHitStamp, setBeaconHitStamp] = useState(0);
-  const [beaconHitLabel, setBeaconHitLabel] = useState<string | null>(null);
   const lastCountdownSecRef = useRef<number | null>(null);
 
   const initialRoomCode = useMemo(() => {
@@ -108,14 +109,70 @@ function LightairApp() {
     }
   }, []);
 
+  // Enter fullscreen + lock landscape right from startup, and track portrait/landscape changes
+  useEffect(() => {
+    const syncOrientation = () => {
+      const portrait = isPortraitPhoneViewport();
+      setIsPortraitMobile(portrait);
+      if (!portrait) {
+        setPortraitGateDismissed(false);
+      }
+    };
+
+    const onFullscreenChange = () => {
+      if (document.fullscreenElement) {
+        lockLandscapeOrientation();
+      }
+      syncOrientation();
+    };
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible' && document.fullscreenElement) {
+        lockLandscapeOrientation();
+      }
+    };
+
+    // Attempt immediately on load (succeeds in PWAs / WebViews / standalone launches)
+    void enterFullscreenLandscape();
+
+    let firstGestureDone = false;
+    const onFirstInteraction = () => {
+      if (firstGestureDone) return;
+      firstGestureDone = true;
+      void enterFullscreenLandscape();
+    };
+
+    window.addEventListener('resize', syncOrientation);
+    window.addEventListener('orientationchange', syncOrientation);
+    window.addEventListener('pointerdown', onFirstInteraction, true);
+    window.addEventListener('click', onFirstInteraction, true);
+    document.addEventListener('fullscreenchange', onFullscreenChange);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('resize', syncOrientation);
+      window.removeEventListener('orientationchange', syncOrientation);
+      window.removeEventListener('pointerdown', onFirstInteraction, true);
+      window.removeEventListener('click', onFirstInteraction, true);
+      document.removeEventListener('fullscreenchange', onFullscreenChange);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, []);
+
+  const handleActivateHorizontalFullscreen = useCallback(() => {
+    soundEngine.unlock();
+    void enterFullscreenLandscape().finally(() => {
+      // Allow immediate play even on browsers (e.g. iOS Safari) that ignore orientation.lock()
+      window.setTimeout(() => {
+        if (isPortraitPhoneViewport()) {
+          setPortraitGateDismissed(true);
+        }
+      }, 280);
+    });
+  }, []);
+
   const handleIncomingHit = useCallback((notice: IncomingHitNotice) => {
     soundEngine.playTakeDamage(notice.eliminated);
     setLastIncomingHit(notice);
-    setBeaconHitStamp(notice.id);
-    if (notice.eliminated) {
-      setBeaconHitLabel(`Eliminated by ${notice.shooterName}`);
-      window.setTimeout(() => setBeaconHitLabel(null), 1600);
-    }
   }, []);
 
   const handleShotFeedback = useCallback((fb: ShotFeedback) => {
@@ -165,39 +222,6 @@ function LightairApp() {
     return () => window.clearInterval(id);
   }, [rt.room]);
 
-  // Reset beacon mode when returning to lobby
-  useEffect(() => {
-    if (rt.room?.phase === 'lobby') {
-      setViewMode('camera');
-      setBeaconHitLabel(null);
-    }
-  }, [rt.room?.phase]);
-
-  // Practice auto respawn (5s)
-  useEffect(() => {
-    if (!practiceActive || practiceState.alive) return;
-    const t = window.setTimeout(() => {
-      setPracticeState((prev) => ({
-        ...prev,
-        alive: true,
-        hp: STARTING_HP,
-        ammo: practiceSettings.maxAmmo,
-        respawnAtMs: 0,
-      }));
-    }, RESPAWN_SECONDS * 1000);
-    return () => window.clearTimeout(t);
-  }, [practiceActive, practiceState.alive, practiceSettings.maxAmmo]);
-
-  const toggleViewMode = useCallback(
-    (next: ViewMode) => {
-      setViewMode(next);
-      if (!practiceActive) {
-        rt.setBeaconActive(next === 'beacon');
-      }
-    },
-    [practiceActive, rt]
-  );
-
   const handleToggleMute = useCallback(() => {
     soundEngine.unlock();
     setMuted((prev) => {
@@ -207,103 +231,11 @@ function LightairApp() {
     });
   }, []);
 
-  const handlePracticeHitSelf = useCallback((damage: number, attacker: string) => {
-    setPracticeState((prev) => {
-      const nextHp = Math.max(0, prev.hp - damage);
-      const down = nextHp === 0;
-      soundEngine.playTakeDamage(down);
-      setBeaconHitStamp(Date.now());
-      if (down) {
-        setBeaconHitLabel(`Eliminated by ${attacker}`);
-        window.setTimeout(() => setBeaconHitLabel(null), 1600);
-      }
-      return {
-        ...prev,
-        hp: nextHp,
-        alive: !down,
-        deaths: down ? prev.deaths + 1 : prev.deaths,
-        respawnAtMs: down ? Date.now() + RESPAWN_SECONDS * 1000 : 0,
-      };
-    });
-  }, []);
+  const showPortraitGate = isPortraitMobile && !portraitGateDismissed;
 
-  const handlePracticePower = useCallback((power: PowerUpType) => {
-    setPracticeState((prev) => {
-      if (prev.powerCharges <= 0) return prev;
-      if (power === 'heal') {
-        return {
-          ...prev,
-          hp: Math.min(STARTING_HP, prev.hp + POWER_HEAL_AMOUNT),
-          powerCharges: prev.powerCharges - 1,
-        };
-      }
-      return {
-        ...prev,
-        shieldUntilMs: Date.now() + POWER_SHIELD_MS,
-        powerCharges: prev.powerCharges - 1,
-      };
-    });
-  }, []);
-
-  const handlePracticeKill = useCallback(() => {
-    setPracticeState((prev) => {
-      const nextKills = prev.kills + 1;
-      return {
-        ...prev,
-        kills: nextKills,
-        powerCharges: nextKills % KILLS_PER_POWER === 0 ? prev.powerCharges + 1 : prev.powerCharges,
-      };
-    });
-  }, []);
-
-  if (practiceActive) {
-    if (viewMode === 'beacon') {
-      const left = practiceState.alive
-        ? 0
-        : Math.max(1, Math.ceil((practiceState.respawnAtMs - Date.now()) / 1000));
-      return (
-        <BeaconOverlay
-          me={practiceState}
-          respawnSecondsLeft={left}
-          lastHitStamp={beaconHitStamp}
-          lastHitLabel={beaconHitLabel}
-          onExitBeacon={() => toggleViewMode('camera')}
-        />
-      );
-    }
-
-    return (
-      <CameraShooterHUD
-        mode="practice"
-        room={null}
-        players={[practiceState]}
-        me={practiceState}
-        events={[]}
-        maxAmmo={practiceSettings.maxAmmo}
-        reloadSec={practiceSettings.reloadSec}
-        muted={muted}
-        lastIncomingHit={null}
-        lastShotFeedback={null}
-        onToggleMute={handleToggleMute}
-        onFireAtTarget={() => {}}
-        onFinishReload={() => {}}
-        onRespawnSelf={() => {}}
-        onPromotePhase={() => {}}
-        onActivatePower={handlePracticePower}
-        onEnterBeacon={() => toggleViewMode('beacon')}
-        onExit={() => {
-          setPracticeActive(false);
-          setViewMode('camera');
-        }}
-        onPracticeHitSelf={handlePracticeHitSelf}
-        onPracticePower={handlePracticePower}
-        onPracticeKill={handlePracticeKill}
-      />
-    );
-  }
-
+  let content: ReactNode;
   if (rt.room && rt.room.phase === 'ended') {
-    return (
+    content = (
       <ResultsScreen
         room={rt.room}
         players={rt.players}
@@ -312,25 +244,8 @@ function LightairApp() {
         onLeave={() => rt.leaveRoom()}
       />
     );
-  }
-
-  if (rt.room && me && (rt.room.phase === 'countdown' || rt.room.phase === 'active')) {
-    if (viewMode === 'beacon') {
-      const left = me.alive
-        ? 0
-        : Math.max(1, Math.ceil((me.respawnAtMs - Date.now()) / 1000));
-      return (
-        <BeaconOverlay
-          me={me}
-          respawnSecondsLeft={left}
-          lastHitStamp={beaconHitStamp}
-          lastHitLabel={beaconHitLabel}
-          onExitBeacon={() => toggleViewMode('camera')}
-        />
-      );
-    }
-
-    return (
+  } else if (rt.room && me && (rt.room.phase === 'countdown' || rt.room.phase === 'active')) {
+    content = (
       <CameraShooterHUD
         mode="multiplayer"
         room={rt.room}
@@ -348,76 +263,73 @@ function LightairApp() {
         onRespawnSelf={() => {}}
         onPromotePhase={() => {}}
         onActivatePower={(power) => rt.activatePowerUp(power)}
-        onEnterBeacon={() => toggleViewMode('beacon')}
-        onExit={() => {
-          rt.leaveRoom();
-          setViewMode('camera');
+        onExit={() => rt.leaveRoom()}
+      />
+    );
+  } else {
+    content = (
+      <LobbyScreen
+        connected={rt.connected}
+        myUid={rt.myUid}
+        room={rt.room}
+        players={rt.players}
+        busy={rt.busy}
+        error={rt.error}
+        initialRoomCode={initialRoomCode}
+        muted={muted}
+        onToggleMute={handleToggleMute}
+        onCreateRoom={(name, team, settings) => {
+          soundEngine.unlock();
+          void enterFullscreenLandscape();
+          rt.createRoom(name, team, settings);
         }}
+        onJoinRoom={(code, name, team) => {
+          soundEngine.unlock();
+          void enterFullscreenLandscape();
+          rt.joinRoom(code, name, team);
+        }}
+        onToggleReady={(ready) => rt.toggleReady(ready)}
+        onSwitchTeam={(team, slotIndex) => rt.switchTeam(team, slotIndex)}
+        onUpdateSettings={(patch) => rt.updateSettings(patch)}
+        onTransferHost={(newHostUid) => rt.transferHost(newHostUid)}
+        onStartMatch={() => {
+          soundEngine.unlock();
+          void enterFullscreenLandscape();
+          rt.startMatch();
+        }}
+        onLeaveRoom={() => rt.leaveRoom()}
+        onClearError={rt.clearError}
       />
     );
   }
 
   return (
-    <LobbyScreen
-      connected={rt.connected}
-      myUid={rt.myUid}
-      room={rt.room}
-      players={rt.players}
-      busy={rt.busy}
-      error={rt.error}
-      initialRoomCode={initialRoomCode}
-      muted={muted}
-      onToggleMute={handleToggleMute}
-      onCreateRoom={(name, team, settings) => {
-        soundEngine.unlock();
-        rt.createRoom(name, team, settings);
-      }}
-      onJoinRoom={(code, name, team) => {
-        soundEngine.unlock();
-        rt.joinRoom(code, name, team);
-      }}
-      onToggleReady={(ready) => rt.toggleReady(ready)}
-      onSwitchTeam={(team) => rt.switchTeam(team)}
-      onUpdateSettings={(patch) => rt.updateSettings(patch)}
-      onTransferHost={(newHostUid) => rt.transferHost(newHostUid)}
-      onStartMatch={() => {
-        soundEngine.unlock();
-        rt.startMatch();
-      }}
-      onLeaveRoom={() => rt.leaveRoom()}
-      onEnterPractice={(team: TeamId, name: string, settings: MatchSettings) => {
-        soundEngine.unlock();
-        setPracticeSettings(settings);
-        setPracticeState({
-          uid: 'local-practice',
-          roomCode: 'SOLO',
-          playerNumber: team === 'red' ? 1 : 5,
-          name: name || 'Player 1',
-          team,
-          slotIndex: 0,
-          ready: true,
-          hp: STARTING_HP,
-          maxHp: STARTING_HP,
-          ammo: settings.maxAmmo,
-          alive: true,
-          respawnAtMs: 0,
-          shieldUntilMs: 0,
-          powerCharges: 1,
-          kills: 0,
-          deaths: 0,
-          damageDealt: 0,
-          shotsFired: 0,
-          shotsHit: 0,
-          beaconActive: false,
-          lastHitAtMs: 0,
-          lastHitDamage: 0,
-          lastHitBy: '',
-        });
-        setViewMode('camera');
-        setPracticeActive(true);
-      }}
-      onClearError={rt.clearError}
-    />
+    <>
+      {content}
+      {showPortraitGate && (
+        <button
+          type="button"
+          onClick={handleActivateHorizontalFullscreen}
+          className="fixed inset-0 z-[100] h-[100dvh] w-screen starfield-bg text-[#eef2f7] flex flex-col items-center justify-center gap-6 px-6 text-center cursor-pointer"
+        >
+          <div className="w-20 h-20 rounded-2xl bg-sky-500/15 border border-sky-400/40 flex items-center justify-center">
+            <RotateCw className="w-10 h-10 text-sky-400" />
+          </div>
+          <div className="space-y-2 max-w-xs">
+            <h1 className="font-display text-4xl font-bold tracking-wider text-white">
+              Light Air War
+            </h1>
+            <p className="text-sm text-slate-300 leading-relaxed">
+              Tap anywhere to open automatically in horizontal full screen.
+            </p>
+          </div>
+          <div className="inline-flex items-center gap-2.5 min-h-[52px] px-7 rounded-2xl bg-red-600 text-white font-semibold text-base shadow-lg">
+            <Maximize2 className="w-5 h-5" />
+            <span>Start Horizontal Full Screen</span>
+          </div>
+        </button>
+      )}
+    </>
   );
 }
 

@@ -252,7 +252,15 @@ export function useRealtimeRoom(callbacks: {
   );
 
   const toggleReady = useCallback((ready: boolean) => send({ type: 'player:ready', ready }), [send]);
-  const switchTeam = useCallback((team: TeamId) => send({ type: 'player:team', team }), [send]);
+  const switchTeam = useCallback(
+    (team: TeamId, slotIndex?: number) =>
+      send({
+        type: 'player:team',
+        team,
+        ...(typeof slotIndex === 'number' ? { slotIndex } : {}),
+      }),
+    [send]
+  );
   const updateSettings = useCallback((patch: Partial<MatchSettings>) => send({ type: 'room:settings', ...patch }), [send]);
   const transferHost = useCallback((newHostUid: string) => send({ type: 'host:transfer', newHostUid }), [send]);
   const startMatch = useCallback(() => send({ type: 'match:start' }), [send]);

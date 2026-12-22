@@ -9,7 +9,6 @@ import {
   Move,
   RefreshCw,
   Shield,
-  Smartphone,
   Volume2,
   VolumeX,
   Zap,
@@ -32,7 +31,11 @@ import {
   type RoomPlayer,
   type TeamId,
 } from '../types/game';
-import { analyzeCameraFrame, type OpticalDetection } from '../lib/opticalDetector';
+import {
+  analyzeCameraFrame,
+  isPointInsideTargetBox,
+  type OpticalDetection,
+} from '../lib/opticalDetector';
 import { soundEngine } from '../lib/audio';
 import type { IncomingHitNotice, ShotFeedback } from '../lib/useRealtimeRoom';
 
@@ -67,7 +70,6 @@ interface CameraShooterHUDProps {
   onRespawnSelf: () => void;
   onPromotePhase: () => void;
   onActivatePower: (power: PowerUpType) => void;
-  onEnterBeacon: () => void;
   onExit: () => void;
   onPracticeHitSelf?: (damage: number, attacker: string) => void;
   onPracticePower?: (power: PowerUpType) => void;
@@ -98,7 +100,6 @@ export function CameraShooterHUD({
   onRespawnSelf,
   onPromotePhase,
   onActivatePower,
-  onEnterBeacon,
   onExit,
   onPracticeHitSelf,
   onPracticePower,
@@ -109,14 +110,19 @@ export function CameraShooterHUD({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const lastLockStateRef = useRef(false);
+  const detectStreakRef = useRef(0);
   const lastShotAtRef = useRef(0);
+  const holdFireTimerRef = useRef<number | null>(null);
+  const userExitedFsRef = useRef(false);
   const draggingIdRef = useRef<ControlButtonId | null>(null);
 
   const [cameraState, setCameraState] = useState<'loading' | 'active' | 'unavailable'>('loading');
   const [cameraRetryKey, setCameraRetryKey] = useState(0);
   const [cameraErrorMsg, setCameraErrorMsg] = useState<string | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [scope2x, setScope2x] = useState(false);
+  const [zoom, setZoom] = useState(1);
+  const [zoomMenuOpen, setZoomMenuOpen] = useState(false);
+  const [isHoldingFire, setIsHoldingFire] = useState(false);
   const [editLayout, setEditLayout] = useState(false);
   const [powerMenuOpen, setPowerMenuOpen] = useState(false);
   const [layout, setLayout] = useState<ButtonLayoutMap>(() => loadButtonLayout());
@@ -125,6 +131,7 @@ export function CameraShooterHUD({
   const [reloadUntilMs, setReloadUntilMs] = useState(0);
   const [optical, setOptical] = useState<OpticalDetection>({
     phoneDetected: false,
+    detectedKind: null,
     detectedTeam: null,
     detectedSlotIndex: null,
     confidence: 0,
@@ -132,6 +139,7 @@ export function CameraShooterHUD({
     blueRatio: 0,
     brightScreenRatio: 0,
     avgLuminance: 0,
+    targetBox: null,
   });
 
   const [recoilStamp, setRecoilStamp] = useState(0);
@@ -242,30 +250,52 @@ export function CameraShooterHUD({
     };
   }, [mode, me.alive, me.shieldUntilMs, onPracticeHitSelf]);
 
-  // Track fullscreen status and auto-enter fullscreen when opening camera view
+  // Track fullscreen status and auto-enter fullscreen on mount or first tap
   useEffect(() => {
     const syncFs = () => {
       setIsFullscreen(Boolean(document.fullscreenElement));
     };
     document.addEventListener('fullscreenchange', syncFs);
 
-    const el = document.documentElement;
-    if (!document.fullscreenElement && typeof el.requestFullscreen === 'function') {
-      void el.requestFullscreen().catch(() => {
-        // Browser may require explicit user tap on fullscreen button
+    const lockLandscape = () => {
+      const ori = screen.orientation as (ScreenOrientation & { lock?: (o: string) => Promise<void> }) | undefined;
+      void ori?.lock?.('landscape')?.catch(() => {
+        // Orientation lock may not be supported (e.g., iOS Safari)
       });
-    }
+    };
+
+    const tryEnterFs = () => {
+      if (userExitedFsRef.current || document.fullscreenElement) return;
+      const el = document.documentElement;
+      if (typeof el.requestFullscreen === 'function') {
+        void el.requestFullscreen()
+          .then(lockLandscape)
+          .catch(() => {
+            // Will retry on next user tap
+          });
+      }
+    };
+
+    tryEnterFs();
+    const onFirstTap = () => tryEnterFs();
+    window.addEventListener('pointerdown', onFirstTap, { passive: true });
 
     return () => {
       document.removeEventListener('fullscreenchange', syncFs);
+      window.removeEventListener('pointerdown', onFirstTap);
     };
   }, []);
 
   const toggleFullscreen = useCallback(() => {
     if (document.fullscreenElement) {
+      userExitedFsRef.current = true;
       void document.exitFullscreen?.().catch(() => {});
     } else {
-      void document.documentElement.requestFullscreen?.().catch(() => {});
+      userExitedFsRef.current = false;
+      const ori = screen.orientation as (ScreenOrientation & { lock?: (o: string) => Promise<void> }) | undefined;
+      void document.documentElement.requestFullscreen?.()
+        .then(() => ori?.lock?.('landscape')?.catch(() => {}))
+        .catch(() => {});
     }
   }, []);
 
@@ -338,23 +368,39 @@ export function CameraShooterHUD({
     };
   }, [cameraRetryKey]);
 
-  // Optical blinking-beacon phone scanning in center reticle (~10Hz)
+  const aliveEnemySlots = useMemo(
+    () => (mode === 'multiplayer' ? aliveEnemies.map((e) => e.slotIndex) : [0, 1, 2, 3]),
+    [aliveEnemies, mode]
+  );
+
+  // Optical glowing enemy-frame scanning across the zoomed camera viewport (~11Hz)
   useEffect(() => {
     if (cameraState !== 'active') return;
-    const sampleFraction = scope2x ? 0.16 : 0.28;
     const id = window.setInterval(() => {
       const video = videoRef.current;
       const canvas = canvasRef.current;
       if (!video || !canvas) return;
-      const res = analyzeCameraFrame(video, canvas, enemyTeam, sampleFraction);
-      setOptical(res);
-      if (res.phoneDetected && !lastLockStateRef.current) {
+      const res = analyzeCameraFrame(video, canvas, enemyTeam, zoom, aliveEnemySlots);
+      const validHit = res.phoneDetected && res.detectedKind === 'enemy_bar';
+      if (validHit) {
+        detectStreakRef.current = res.confidence >= 0.45 ? 3 : Math.min(5, detectStreakRef.current + 1);
+      } else {
+        detectStreakRef.current = Math.max(0, detectStreakRef.current - 1);
+      }
+      const confirmed = validHit && (res.confidence >= 0.45 || detectStreakRef.current >= 2);
+      setOptical({
+        ...res,
+        phoneDetected: confirmed,
+        detectedKind: confirmed ? 'enemy_bar' : null,
+        targetBox: confirmed ? res.targetBox : null,
+      });
+      if (confirmed && !lastLockStateRef.current) {
         soundEngine.playLockTick();
       }
-      lastLockStateRef.current = res.phoneDetected;
-    }, 100);
+      lastLockStateRef.current = confirmed;
+    }, 90);
     return () => window.clearInterval(id);
-  }, [cameraState, enemyTeam, scope2x]);
+  }, [cameraState, enemyTeam, zoom, aliveEnemySlots]);
 
   // Incoming hit flash & elimination notification on THIS phone
   useEffect(() => {
@@ -381,31 +427,35 @@ export function CameraShooterHUD({
     }
   }, [lastShotFeedback]);
 
-  // Resolve active locked target strictly from optical camera phone beacon detection
-  const opticalLocked = optical.phoneDetected;
-  const matchedEnemy = useMemo(() => {
-    if (opticalLocked) {
-      if (optical.detectedSlotIndex !== null) {
-        const slotHit = aliveEnemies.find((e) => e.slotIndex === optical.detectedSlotIndex);
-        if (slotHit) return slotHit;
-      }
-      const beaconHit = aliveEnemies.find((e) => e.beaconActive);
-      if (beaconHit) return beaconHit;
-      return aliveEnemies[0] ?? null;
+  // ONLY deal damage when the aim point is ON or INSIDE an enemy player's full glowing square frame!
+  const crosshairOnSideBar = useMemo(() => {
+    if (
+      !optical.phoneDetected ||
+      optical.detectedKind !== 'enemy_bar' ||
+      optical.detectedSlotIndex === null
+    ) {
+      return false;
     }
-    return null;
-  }, [aliveEnemies, opticalLocked, optical.detectedSlotIndex]);
+    return isPointInsideTargetBox(optical.targetBox, 50, 50, 4);
+  }, [optical.phoneDetected, optical.detectedKind, optical.detectedSlotIndex, optical.targetBox]);
+
+  const matchedEnemy = useMemo(() => {
+    if (!crosshairOnSideBar || optical.detectedSlotIndex === null) return null;
+    return aliveEnemies.find((e) => e.slotIndex === optical.detectedSlotIndex) ?? null;
+  }, [aliveEnemies, crosshairOnSideBar, optical.detectedSlotIndex]);
 
   const centeredPracticeTarget = useMemo(() => {
     if (mode !== 'practice') return null;
-    const radius = scope2x ? 22 : 16;
+    const radius = 14 + zoom * 4;
     return (
       practiceTargets.find((t) => Math.hypot(t.xPct - 50, t.yPct - 50) <= radius) ?? null
     );
-  }, [mode, practiceTargets, scope2x]);
+  }, [mode, practiceTargets, zoom]);
 
   const isTargetLocked =
-    mode === 'practice' ? Boolean(centeredPracticeTarget || opticalLocked) : Boolean(matchedEnemy);
+    mode === 'practice'
+      ? Boolean(centeredPracticeTarget || crosshairOnSideBar)
+      : Boolean(matchedEnemy);
 
   const isReloading = reloadUntilMs > nowTick;
   const reloadLeftSec = isReloading ? ((reloadUntilMs - nowTick) / 1000).toFixed(1) : '0.0';
@@ -434,17 +484,6 @@ export function CameraShooterHUD({
       const now = Date.now();
       if (now - lastShotAtRef.current < 290) return;
 
-      // Require seeing an opponent phone / beacon in camera before firing!
-      const canShoot =
-        mode === 'practice'
-          ? Boolean(directPracticeTarget || centeredPracticeTarget || opticalLocked)
-          : Boolean(matchedEnemy);
-
-      if (!canShoot) {
-        soundEngine.playEmptyClick();
-        return;
-      }
-
       if (localAmmo <= 0) {
         soundEngine.playEmptyClick();
         triggerReload();
@@ -456,11 +495,29 @@ export function CameraShooterHUD({
       setLocalAmmo(nextAmmo);
       setRecoilStamp(now);
       setMuzzleStamp(now);
-      soundEngine.playShot(scope2x);
+      soundEngine.playShot(zoom >= 1.5);
 
       if (nextAmmo === 0) {
         soundEngine.playReload();
         setReloadUntilMs(now + reloadSec * 1000);
+      }
+
+      // Resolve fresh frame detection right at fire time so quick shots inside the square never miss
+      let hitInsideSquare = crosshairOnSideBar;
+      let resolvedEnemy: RoomPlayer | null = matchedEnemy;
+      const video = videoRef.current;
+      const canvas = canvasRef.current;
+      if (video && canvas && cameraState === 'active') {
+        const fresh = analyzeCameraFrame(video, canvas, enemyTeam, zoom, aliveEnemySlots);
+        if (
+          fresh.phoneDetected &&
+          fresh.detectedKind === 'enemy_bar' &&
+          fresh.detectedSlotIndex !== null &&
+          isPointInsideTargetBox(fresh.targetBox, 50, 50, 4)
+        ) {
+          hitInsideSquare = true;
+          resolvedEnemy = aliveEnemies.find((e) => e.slotIndex === fresh.detectedSlotIndex) ?? resolvedEnemy;
+        }
       }
 
       if (mode === 'practice') {
@@ -491,8 +548,8 @@ export function CameraShooterHUD({
                 : { ...t, hp: nextHp, flashAt: now };
             })
           );
-        } else if (opticalLocked) {
-          // Real opponent phone color spotted in Solo Camera Practice!
+        } else if (hitInsideSquare) {
+          // Enemy player glowing square frame under crosshair in Solo Camera Practice
           soundEngine.playHitConfirm(false);
           setHitmarkerStamp(now);
           setHitmarkerKilled(false);
@@ -500,7 +557,8 @@ export function CameraShooterHUD({
         return;
       }
 
-      onFireAtTarget(matchedEnemy, nextAmmo);
+      // Always send shot so open fire drains ammo; resolvedEnemy is null unless aim is inside an enemy's glowing square
+      onFireAtTarget(resolvedEnemy, nextAmmo);
     },
     [
       editLayout,
@@ -510,16 +568,50 @@ export function CameraShooterHUD({
       isReloading,
       localAmmo,
       triggerReload,
-      scope2x,
       reloadSec,
       mode,
+      cameraState,
+      enemyTeam,
+      aliveEnemies,
+      aliveEnemySlots,
       centeredPracticeTarget,
-      opticalLocked,
+      crosshairOnSideBar,
       onPracticeKill,
       onFireAtTarget,
       matchedEnemy,
+      zoom,
     ]
   );
+
+  // Stop hold-fire cleanly on release or state change
+  const stopHoldFire = useCallback(() => {
+    if (holdFireTimerRef.current !== null) {
+      window.clearInterval(holdFireTimerRef.current);
+      holdFireTimerRef.current = null;
+    }
+    setIsHoldingFire(false);
+  }, []);
+
+  const handleFireRef = useRef(handleFire);
+  handleFireRef.current = handleFire;
+
+  const startHoldFire = useCallback(() => {
+    if (editLayout || isCountdown || !me.alive) return;
+    stopHoldFire();
+    setIsHoldingFire(true);
+    handleFireRef.current();
+    holdFireTimerRef.current = window.setInterval(() => {
+      handleFireRef.current();
+    }, 300);
+  }, [editLayout, isCountdown, me.alive, stopHoldFire]);
+
+  useEffect(() => {
+    if (editLayout || isCountdown || !me.alive || isReloading) {
+      stopHoldFire();
+    }
+  }, [editLayout, isCountdown, me.alive, isReloading, stopHoldFire]);
+
+  useEffect(() => stopHoldFire, [stopHoldFire]);
 
   // Drag handler for Edit Layout mode
   const handleLayoutPointerMove = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
@@ -562,7 +654,7 @@ export function CameraShooterHUD({
       } else if (e.key === 'r' || e.key === 'R') {
         triggerReload();
       } else if (e.key === 'z' || e.key === 'Z') {
-        setScope2x((s) => !s);
+        setZoom((z) => (z < 2 ? 2 : z < 3 ? 3 : 1));
       }
     };
     window.addEventListener('keydown', onKey);
@@ -574,7 +666,7 @@ export function CameraShooterHUD({
   const hpPct = Math.max(0, Math.min(100, (me.hp / me.maxHp) * 100));
   const killsToNextPower = KILLS_PER_POWER - (me.kills % KILLS_PER_POWER);
   const targetAccent = isTargetLocked ? (isEnemyRed ? '#ff3b4e' : '#38bdf8') : '#eef2f7';
-  const reticleSize = scope2x ? 168 : 108;
+  const reticleSize = Math.round(98 + (zoom - 1) * 34);
 
   const makeDraggableProps = (id: ControlButtonId) => ({
     style: {
@@ -602,17 +694,65 @@ export function CameraShooterHUD({
     >
       <canvas ref={canvasRef} className="hidden" />
 
-      {/* Live Rear/Front Camera Feed — Full Screen & Unobstructed */}
+      {/* Live Rear/Front Camera Feed — Full Screen & Unobstructed (tap directly inside an enemy's glowing square to hit) */}
       <video
         ref={videoRef}
         playsInline
         muted
         autoPlay
+        onPointerDown={(e) => {
+          if (editLayout || isCountdown || !me.alive || isReloading || localAmmo <= 0) return;
+          if (cameraState !== 'active' || !videoRef.current || !canvasRef.current) return;
+          const rect = e.currentTarget.getBoundingClientRect();
+          if (rect.width <= 0 || rect.height <= 0) return;
+          const tapX = ((e.clientX - rect.left) / rect.width) * 100;
+          const tapY = ((e.clientY - rect.top) / rect.height) * 100;
+
+          const fresh = analyzeCameraFrame(videoRef.current, canvasRef.current, enemyTeam, zoom, aliveEnemySlots);
+          const candidateBox =
+            fresh.phoneDetected && fresh.detectedKind === 'enemy_bar'
+              ? fresh.targetBox
+              : optical.phoneDetected && optical.detectedKind === 'enemy_bar'
+                ? optical.targetBox
+                : null;
+          const candidateSlot =
+            fresh.phoneDetected && fresh.detectedKind === 'enemy_bar'
+              ? fresh.detectedSlotIndex
+              : optical.detectedSlotIndex;
+
+          if (!candidateBox || candidateSlot === null) return;
+          if (!isPointInsideTargetBox(candidateBox, tapX, tapY, 4)) return;
+
+          const now = Date.now();
+          if (now - lastShotAtRef.current < 290) return;
+          soundEngine.unlock();
+          lastShotAtRef.current = now;
+          const nextAmmo = Math.max(0, localAmmo - 1);
+          setLocalAmmo(nextAmmo);
+          setRecoilStamp(now);
+          setMuzzleStamp(now);
+          soundEngine.playShot(zoom >= 1.5);
+          if (nextAmmo === 0) {
+            soundEngine.playReload();
+            setReloadUntilMs(now + reloadSec * 1000);
+          }
+
+          if (mode === 'practice') {
+            soundEngine.playHitConfirm(false);
+            setHitmarkerStamp(now);
+            setHitmarkerKilled(false);
+          } else {
+            const targetEnemy = aliveEnemies.find((p) => p.slotIndex === candidateSlot) ?? null;
+            if (targetEnemy) {
+              onFireAtTarget(targetEnemy, nextAmmo);
+            }
+          }
+        }}
         className={`absolute inset-0 w-full h-full object-cover transition-transform duration-200 ${
           cameraState === 'active' ? 'opacity-100' : 'opacity-0'
         }`}
         style={{
-          transform: `scale(${scope2x ? 2 : 1})`,
+          transform: `scale(${zoom})`,
         }}
       />
 
@@ -621,7 +761,7 @@ export function CameraShooterHUD({
         <div
           className="absolute inset-0 starfield-bg flex flex-col items-center justify-center px-6 text-center transition-transform duration-200"
           style={{
-            transform: `scale(${scope2x ? 1.5 : 1})`,
+            transform: `scale(${1 + (zoom - 1) * 0.25})`,
           }}
         >
           <div className="mb-40 flex flex-col items-center gap-3 z-20">
@@ -643,6 +783,57 @@ export function CameraShooterHUD({
           </div>
         </div>
       )}
+
+      {/* Unique Glowing Player Full-Square Frame (Top, Bottom, Left & Right — Team Color corners + Slot Accent centers) */}
+      {me.alive && (() => {
+        const mySig = SLOT_SIGNATURES[me.slotIndex] ?? SLOT_SIGNATURES[0];
+        const teamHex = me.team === 'red' ? '#ff1f38' : '#00b7ff';
+        const teamGlow = me.team === 'red' ? 'rgba(255,31,56,0.55)' : 'rgba(0,183,255,0.55)';
+        return (
+          <>
+            {/* Top Bar */}
+            <div
+              aria-hidden="true"
+              className="fixed inset-x-0 top-0 h-3.5 sm:h-4 z-20 pointer-events-none flex flex-row"
+              style={{ boxShadow: `0 0 18px ${teamGlow}, inset 0 -2px 6px rgba(255,255,255,0.28)` }}
+            >
+              <div className="w-[28%]" style={{ backgroundColor: teamHex }} />
+              <div className="w-[44%]" style={{ backgroundColor: mySig.accentHex }} />
+              <div className="w-[28%]" style={{ backgroundColor: teamHex }} />
+            </div>
+            {/* Bottom Bar */}
+            <div
+              aria-hidden="true"
+              className="fixed inset-x-0 bottom-0 h-3.5 sm:h-4 z-20 pointer-events-none flex flex-row"
+              style={{ boxShadow: `0 0 18px ${teamGlow}, inset 0 2px 6px rgba(255,255,255,0.28)` }}
+            >
+              <div className="w-[28%]" style={{ backgroundColor: teamHex }} />
+              <div className="w-[44%]" style={{ backgroundColor: mySig.accentHex }} />
+              <div className="w-[28%]" style={{ backgroundColor: teamHex }} />
+            </div>
+            {/* Left Bar */}
+            <div
+              aria-hidden="true"
+              className="fixed inset-y-0 left-0 w-3.5 sm:w-4 z-20 pointer-events-none flex flex-col"
+              style={{ boxShadow: `0 0 18px ${teamGlow}, inset -2px 0 6px rgba(255,255,255,0.28)` }}
+            >
+              <div className="h-[28%]" style={{ backgroundColor: teamHex }} />
+              <div className="h-[44%]" style={{ backgroundColor: mySig.accentHex }} />
+              <div className="h-[28%]" style={{ backgroundColor: teamHex }} />
+            </div>
+            {/* Right Bar */}
+            <div
+              aria-hidden="true"
+              className="fixed inset-y-0 right-0 w-3.5 sm:w-4 z-20 pointer-events-none flex flex-col"
+              style={{ boxShadow: `0 0 18px ${teamGlow}, inset 2px 0 6px rgba(255,255,255,0.28)` }}
+            >
+              <div className="h-[28%]" style={{ backgroundColor: teamHex }} />
+              <div className="h-[44%]" style={{ backgroundColor: mySig.accentHex }} />
+              <div className="h-[28%]" style={{ backgroundColor: teamHex }} />
+            </div>
+          </>
+        );
+      })()}
 
       {/* Active 10-second Shield edge glow */}
       {shielded && (
@@ -695,7 +886,7 @@ export function CameraShooterHUD({
               style={{
                 left: `${target.xPct}%`,
                 top: `${target.yPct}%`,
-                transform: `translate(-50%, -50%) scale(${hitNow ? 1.15 : scope2x ? 1.25 : 1})`,
+                transform: `translate(-50%, -50%) scale(${hitNow ? 1.15 : 1 + (zoom - 1) * 0.22})`,
               }}
             >
               <div
@@ -716,8 +907,8 @@ export function CameraShooterHUD({
           );
         })}
 
-      {/* TOP SCOREBOARD BAR */}
-      <header className="absolute top-0 inset-x-0 z-20 pt-safe px-2 sm:px-5 flex items-center justify-between gap-1.5 sm:gap-2">
+      {/* TOP SCOREBOARD BAR — inset slightly so all 4 glowing Player Frame bars stay 100% clear */}
+      <header className="absolute top-4 sm:top-[1.125rem] inset-x-0 z-20 px-5 sm:px-6 flex items-center justify-between gap-1.5 sm:gap-2">
         <div className="flex items-center gap-1.5 sm:gap-3 px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-xl bg-[#05070e]/75 backdrop-blur-sm border border-white/[0.12] shrink-0">
           <span className="font-display text-xl sm:text-2xl font-bold font-mono-tabular text-red-400 leading-none">
             {redScore}
@@ -824,8 +1015,8 @@ export function CameraShooterHUD({
         );
       })()}
 
-      {/* Top-Left Compact HP + Beacon Control */}
-      <div className="absolute top-16 left-3 sm:left-5 z-20 flex flex-col gap-2 w-44 sm:w-52">
+      {/* Top-Left Compact HP Bar */}
+      <div className="absolute top-[4.5rem] landscape:top-[4rem] left-5 sm:left-6 z-20 flex flex-col gap-2 w-40 sm:w-48">
         <div className="px-3 py-2 rounded-xl bg-[#05070e]/75 backdrop-blur-sm border border-white/[0.12]">
           <div className="flex items-baseline justify-between gap-2 mb-1">
             <span className="text-[11px] text-slate-300 font-medium truncate">
@@ -844,21 +1035,6 @@ export function CameraShooterHUD({
             />
           </div>
         </div>
-
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={onEnterBeacon}
-            className={`min-h-[38px] px-2.5 rounded-lg border text-[11px] font-semibold flex items-center gap-1 cursor-pointer ${
-              me.team === 'red'
-                ? 'bg-red-600/80 border-red-400 text-white'
-                : 'bg-sky-600/80 border-sky-400 text-white'
-            }`}
-          >
-            <Smartphone className="w-3.5 h-3.5" />
-            <span>Beacon</span>
-          </button>
-        </div>
       </div>
 
       {/* CENTER OPTICAL RETICLE */}
@@ -872,12 +1048,12 @@ export function CameraShooterHUD({
             <circle
               cx="50"
               cy="50"
-              r={scope2x ? 46 : 42}
+              r={zoom > 1.05 ? 46 : 42}
               fill="none"
               stroke={targetAccent}
-              strokeOpacity={scope2x ? 0.85 : isTargetLocked ? 0.75 : 0.35}
-              strokeWidth={scope2x ? 1.8 : 1.2}
-              strokeDasharray={scope2x ? 'none' : '6 6'}
+              strokeOpacity={zoom > 1.05 ? 0.85 : isTargetLocked ? 0.75 : 0.35}
+              strokeWidth={zoom > 1.05 ? 1.8 : 1.2}
+              strokeDasharray={zoom > 1.05 ? 'none' : '6 6'}
             />
             <path
               d="M8 28 L8 8 L28 8 M72 8 L92 8 L92 28 M92 72 L92 92 L72 92 M28 92 L8 92 L8 72"
@@ -915,15 +1091,72 @@ export function CameraShooterHUD({
         </div>
       </div>
 
-      {/* DRAGGABLE CONTROL 1: FIRE */}
+      {/* Zoom Slider Popover (opened inside the Zoom button) */}
+      {zoomMenuOpen && !editLayout && !isCountdown && (
+        <div className="fixed inset-x-0 bottom-28 landscape:bottom-6 z-30 flex justify-center px-4">
+          <div className="flex flex-col gap-2.5 p-3 rounded-2xl bg-[#0d111d]/95 border border-sky-400/50 shadow-2xl w-[260px]">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold text-slate-200">Camera Zoom</span>
+              <span className="font-mono-tabular text-xs font-bold text-sky-300">
+                {zoom.toFixed(1)}×
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="font-mono-tabular text-[10px] font-bold text-slate-400">1×</span>
+              <input
+                type="range"
+                min={1}
+                max={3}
+                step={0.1}
+                value={zoom}
+                onChange={(e) => setZoom(Number(e.target.value))}
+                aria-label="Camera zoom"
+                className="flex-1 h-2 accent-sky-400 cursor-pointer"
+              />
+              <span className="font-mono-tabular text-[10px] font-bold text-slate-400">3×</span>
+            </div>
+            <div className="grid grid-cols-3 gap-1.5">
+              {[1, 2, 3].map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => setZoom(preset)}
+                  className={`min-h-[32px] rounded-lg border text-xs font-mono-tabular font-bold cursor-pointer ${
+                    Math.abs(zoom - preset) < 0.06
+                      ? 'bg-sky-500 border-white text-slate-950'
+                      : 'bg-[#05070e] border-white/15 text-slate-200'
+                  }`}
+                >
+                  {preset}×
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* DRAGGABLE CONTROL 1: FIRE (Tap or Hold to fire) */}
       <button
         type="button"
         {...makeDraggableProps('fire')}
-        onPointerUp={() => {
-          if (!editLayout) handleFire();
+        onPointerDown={(e) => {
+          if (editLayout) {
+            makeDraggableProps('fire').onPointerDown(e);
+            return;
+          }
+          e.preventDefault();
+          startHoldFire();
         }}
+        onPointerUp={() => {
+          if (!editLayout) stopHoldFire();
+        }}
+        onPointerCancel={stopHoldFire}
+        onPointerLeave={stopHoldFire}
+        onContextMenu={(e) => e.preventDefault()}
         disabled={!editLayout && (isCountdown || !me.alive)}
-        className={`absolute z-20 w-20 h-20 sm:w-22 sm:h-22 rounded-full flex flex-col items-center justify-center border-4 shadow-2xl transition-transform active:scale-92 disabled:opacity-45 ${
+        className={`absolute z-20 w-20 h-20 sm:w-22 sm:h-22 rounded-full flex flex-col items-center justify-center border-4 shadow-2xl transition-transform select-none disabled:opacity-45 ${
+          isHoldingFire ? 'scale-92 ring-4 ring-amber-300/70' : 'active:scale-92'
+        } ${
           editLayout ? 'ring-2 ring-amber-400 cursor-grab active:cursor-grabbing' : 'cursor-pointer'
         } ${
           isTargetLocked
@@ -934,7 +1167,9 @@ export function CameraShooterHUD({
         }`}
       >
         <Crosshair className="w-7 h-7" />
-        <span className="font-display text-xs font-bold tracking-wider mt-0.5">FIRE</span>
+        <span className="font-display text-xs font-bold tracking-wider mt-0.5">
+          {isHoldingFire ? 'FIRING' : 'FIRE'}
+        </span>
       </button>
 
       {/* DRAGGABLE CONTROL 2: RELOAD */}
@@ -963,23 +1198,27 @@ export function CameraShooterHUD({
         )}
       </button>
 
-      {/* DRAGGABLE CONTROL 3: 2X SCOPE */}
+      {/* DRAGGABLE CONTROL 3: ZOOM (opens 1×–3× slider inside) */}
       <button
         type="button"
         {...makeDraggableProps('scope')}
         onClick={() => {
-          if (!editLayout) setScope2x((s) => !s);
+          if (editLayout) return;
+          setPowerMenuOpen(false);
+          setZoomMenuOpen((o) => !o);
         }}
         className={`absolute z-20 w-16 h-12 rounded-xl border flex flex-col items-center justify-center shadow-xl ${
           editLayout ? 'ring-2 ring-amber-400 cursor-grab' : 'cursor-pointer'
         } ${
-          scope2x
+          zoomMenuOpen || zoom > 1.05
             ? 'bg-sky-500 border-white text-slate-950 font-bold'
             : 'bg-[#05070e]/85 border-white/25 text-white'
         }`}
       >
         <ZoomIn className="w-4 h-4" />
-        <span className="text-[10px] font-bold leading-none mt-0.5">2X</span>
+        <span className="text-[10px] font-bold font-mono-tabular leading-none mt-0.5">
+          {zoom.toFixed(1)}×
+        </span>
       </button>
 
       {/* DRAGGABLE CONTROL 4: POWER (Unlocks at 5 kills!) */}
@@ -988,7 +1227,10 @@ export function CameraShooterHUD({
         {...makeDraggableProps('power')}
         onClick={() => {
           if (editLayout) return;
-          if (me.powerCharges > 0) setPowerMenuOpen((o) => !o);
+          if (me.powerCharges > 0) {
+            setZoomMenuOpen(false);
+            setPowerMenuOpen((o) => !o);
+          }
         }}
         className={`absolute z-20 min-w-[74px] h-14 px-3 rounded-2xl border flex flex-col items-center justify-center shadow-xl ${
           editLayout ? 'ring-2 ring-amber-400 cursor-grab' : 'cursor-pointer'
@@ -1006,7 +1248,7 @@ export function CameraShooterHUD({
 
       {/* Power-up choice popover (+150 HP vs 10s Shield) */}
       {powerMenuOpen && me.powerCharges > 0 && !editLayout && (
-        <div className="fixed inset-x-0 bottom-36 z-30 flex justify-center px-4">
+        <div className="fixed inset-x-0 bottom-28 landscape:bottom-6 z-30 flex justify-center px-4">
           <div className="flex items-center gap-2.5 p-2.5 rounded-2xl bg-[#0d111d]/95 border border-amber-400/50 shadow-2xl">
             <button
               type="button"

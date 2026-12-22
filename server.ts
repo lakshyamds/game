@@ -458,7 +458,7 @@ async function startServer() {
           name: cleanName(msg.name || `Player ${assigned.playerNumber}`),
           team: assigned.team,
           slotIndex: assigned.slotIndex,
-          ready: false,
+          ready: true,
           hp: STARTING_HP,
           maxHp: STARTING_HP,
           ammo: room.maxAmmo,
@@ -509,6 +509,32 @@ async function startServer() {
       if (type === 'player:team') {
         if (room.phase !== 'lobby') return;
         const targetTeam = validTeam(msg.team);
+        const hasRequestedSlot =
+          typeof msg.slotIndex === 'number' &&
+          Number.isInteger(msg.slotIndex) &&
+          msg.slotIndex >= 0 &&
+          msg.slotIndex < MAX_TEAM_SIZE;
+
+        if (hasRequestedSlot) {
+          const requestedSlot = msg.slotIndex as number;
+          if (targetTeam === player.team && requestedSlot === player.slotIndex) return;
+          const occupied = Array.from(room.players.values()).some(
+            (p) => p.uid !== player.uid && p.team === targetTeam && p.slotIndex === requestedSlot
+          );
+          if (occupied) {
+            sendJson(ws, {
+              type: 'error',
+              message: 'That slot is already taken.',
+            });
+            return;
+          }
+          player.team = targetTeam;
+          player.slotIndex = requestedSlot;
+          player.playerNumber = targetTeam === 'red' ? requestedSlot + 1 : requestedSlot + 5;
+          broadcastRoom(room);
+          return;
+        }
+
         if (targetTeam === player.team) return;
         const slot = findOpenSlot(room, targetTeam, player.uid);
         if (slot === null) {
@@ -614,7 +640,7 @@ async function startServer() {
           p.damageDealt = 0;
           p.shotsFired = 0;
           p.shotsHit = 0;
-          p.ready = p.uid === room.hostUid;
+          p.ready = true;
         }
         broadcastRoom(room);
         return;

@@ -1,0 +1,11 @@
+{
+  "name": "Light Air War",
+  "short_name": "Light Air War",
+  "description": "8-player 4v4 horizontal camera laser tag",
+  "start_url": "/",
+  "scope": "/",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#05070e",
+  "theme_color": "#05070e"
+}
